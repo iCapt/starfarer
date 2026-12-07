@@ -346,6 +346,33 @@ export function drawSystem(ctx, s, cam, t, opts = {}) {
       labels.push({ x: lx, y: p.y - r, w: 0, h: 0, side, lines });
     }
   }
+  // First-action affordance: ring the nearest signal planet not yet found.
+  if (!s.flight && s.status === 'playing') {
+    const here = s.ship ? { x: s.ship.x, y: s.ship.y } : { x: 760, y: 0 };
+    let tgt = null, bestD = 1e9;
+    for (let i = 0; i < PLANETS.length; i++) {
+      const disc = DISCOVERIES.find((d) => d.planet === PLANETS[i].id);
+      if (!disc || disc.signal <= 0) continue;
+      const found = s.signalsFound >= disc.signal && s.charted.includes(PLANETS[i].id);
+      if (found) continue;
+      const b = bodies[i + 1];
+      const d = Math.hypot(b.x - here.x, b.y - here.y);
+      if (d < bestD) { bestD = d; tgt = { pl: PLANETS[i], b }; }
+    }
+    if (tgt) {
+      const p = w2s(cam, tgt.b.x, tgt.b.y);
+      if (p.x > 30 && p.x < W - 30 && p.y > 60 && p.y < H - 90) {
+        const rr = Math.max(9, tgt.pl.radius * cam.scale * (cam.scale < 0.5 ? 2.4 : 1)) + 8;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,224,102,0.9)'; ctx.lineWidth = 2; ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#ffe066'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'center';
+        ctx.fillText(`NEXT SIGNAL → ${tgt.pl.name}`, p.x, p.y - rr - 8);
+        ctx.restore();
+      }
+    }
+  }
   // Place + draw labels.
   if (labels.length) {
     ctx.font = 'bold 10px monospace';
@@ -398,7 +425,7 @@ export function drawHUD(ctx, s) {
   bar(ctx, 358, 11, 80, 12, s.energy / s.energyMax, '#ffe066', 'ENRG', `${Math.round(s.energy)}/${s.energyMax}`);
   bar(ctx, 444, 11, 76, 12, s.hull / s.hullMax, '#80ed99', 'HULL', `${Math.round(s.hull)}/${s.hullMax}`);
   ctx.fillStyle = '#fff'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'right';
-  ctx.fillText(`CHART ${s.charted.length}/12  SIG ${s.signalsFound}/7  SCORE ${s.score}`, W - 10, 17);
+  ctx.fillText(`SURVEY CHART ${s.charted.length}/12  SIG ${s.signalsFound}/7  SCORE ${s.score}`, W - 10, 17);
   ctx.textAlign = 'left';
 }
 
@@ -540,7 +567,7 @@ export function drawEndScreen(ctx, s) {
   // Right column: chart + signals + feats.
   const fx = 380, fy = 100;
   ctx.fillStyle = '#fff'; ctx.font = 'bold 11px monospace';
-  ctx.fillText(`CHART  ${s.charted.length}/12`, fx, fy);
+  ctx.fillText(`SURVEY CHART  ${s.charted.length}/12`, fx, fy);
   ctx.font = '10px monospace'; ctx.fillStyle = '#dfe8ff';
   PLANETS.forEach((pl, i) => {
     const col = i % 2, row = Math.floor(i / 2);
@@ -558,9 +585,19 @@ export function drawEndScreen(ctx, s) {
   ctx.fillStyle = '#fff'; ctx.font = 'bold 11px monospace';
   ctx.fillText('SOL LEDGER', 60, 302);
   ctx.font = '10px monospace'; ctx.fillStyle = '#b9c8e8';
+  // Ledger lines wrap inside the left column (~300 px) instead of running off the panel edge.
   const led = s.solLedger.slice(-5);
-  led.forEach((l, i) => {
-    ctx.fillText(`SOL ${l.sol}: F${l.fuel} E${l.energy} ${l.charted}/12 ${l.signals}/7${l.weakest !== '—' ? ' weak ' + l.weakest : ''} → ${l.why}`, 60, 320 + i * 11);
+  let ly = 320;
+  led.forEach((l) => {
+    const text = `SOL ${l.sol}: F${l.fuel} E${l.energy} ${l.charted}/12 ${l.signals}/7${l.weakest !== '—' ? ' weak ' + l.weakest : ''} → ${l.why}`;
+    const words = text.split(' ');
+    const lines = []; let cur = '';
+    for (const wd of words) {
+      const next = cur ? cur + ' ' + wd : wd;
+      if (ctx.measureText(next).width > 300 && cur) { lines.push(cur); cur = wd; } else cur = next;
+    }
+    if (cur) lines.push(cur);
+    lines.forEach((ln) => { ctx.fillText(ln, 60, ly); ly += 11; });
   });
   // Run report (fail screen): right column, below the feats — free space on
   // a failed run, where the teaching belongs. Header + missing list + fix.
