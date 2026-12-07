@@ -172,14 +172,17 @@ export const placeName = (id) => (id === 'base' ? 'BASE' : planetById(id).name);
 // Phase B: for each flyby, search ONE mid-course correction burn applied at the
 // flyby step, steering onto the destination. Real missions do exactly this.
 // Returns the cheapest (departure + correction + rendezvous) route, or null.
-function planAssist(s, from, destId, assistId, evaluate) {
+function planAssist(s, from, destId, assistId, evaluate, deadline) {
+  const dl = deadline ?? (tNow() + PLAN_ASSIST_BUDGET_MS);
   const aIdx = planetIndex(assistId);
   const flybys = [];
   for (let delay = 0; delay <= 150; delay += 15) {
+    if (tNow() > dl - 250) break; // keep time for the correction phase
     const t0 = s.t + delay;
     const dep = departureState(s, from, t0);
     for (const side of [1, -1]) {
       for (const peri0 of [25, 35, 50]) {
+        if (tNow() > dl - 250) break;
         for (let mag = 12; mag <= 22; mag += 2) {
           for (const tf0 of [40, 70, 100, 130]) {
             let curTf = tf0, curPeri = peri0;
@@ -214,7 +217,7 @@ function planAssist(s, from, destId, assistId, evaluate) {
   }
   // Cheapest flybys first (departure burn dominates the cost).
   flybys.sort((a, b) => a.mag - b.mag || a.delay - b.delay);
-  const shortlist = flybys.slice(0, 30);
+  const shortlist = flybys.slice(0, 10);
   let best = null;
   const considerBest = (c, correction) => {
     if (c && (!best || c.score < best.score || (c.score === best.score && c.sim.steps < best.sim.steps))) {
@@ -222,10 +225,12 @@ function planAssist(s, from, destId, assistId, evaluate) {
     }
   };
   for (const f of shortlist) {
+    if (tNow() > dl) break; // anytime: keep best-so-far
     // Two correction windows: right at the flyby, and 60 steps later.
     for (const stepOff of [0, 60]) {
-      for (let cAng = 0; cAng < 360; cAng += 10) {
-        for (let cMag = 1; cMag <= 8; cMag += 0.5) {
+      for (let cAng = 0; cAng < 360; cAng += 15) {
+        if (tNow() > dl) break;
+        for (let cMag = 1; cMag <= 8; cMag += 1) {
           const ca = (cAng * Math.PI) / 180;
           const correction = { step: f.flybyStep + stepOff, dvx: Math.cos(ca) * cMag, dvy: Math.sin(ca) * cMag,
             angleDeg: cAng, mag: cMag };
@@ -235,7 +240,7 @@ function planAssist(s, from, destId, assistId, evaluate) {
     }
   }
   // Refine the best correction (finer angle + magnitude) on its flyby.
-  if (best && best.correction) {
+  if (best && best.correction && tNow() < dl) {
     const f = shortlist.find((x) => x.delay === best.delay && Math.abs(x.angleDeg - best.angleDeg) < 0.01 && x.mag === best.mag)
       ?? shortlist[0];
     const base = best.correction;
@@ -251,6 +256,10 @@ function planAssist(s, from, destId, assistId, evaluate) {
   return best;
 }
 
+const tNow = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+export const PLAN_DIRECT_BUDGET_MS = 900;  // anytime cap for a direct route search
+export const PLAN_ASSIST_BUDGET_MS = 600;  // anytime cap per assist (slingshot) search
+
 // ---- route planner -------------------------------------------------------
 // Grid search over (departure delay, burn angle, burn magnitude), simulated with
 // the SAME integrator the game steps. Minimises fuel (burn magnitude).
@@ -259,6 +268,10 @@ function planAssist(s, from, destId, assistId, evaluate) {
 
 export function planRoute(s, destId, opts = {}) {
   const from = s.at;
+  // Anytime budget: return the best route found within the wall-clock cap
+  // instead of freezing the main thread for minutes on slow destinations.
+  const budgetMs = opts.budgetMs ?? (opts.assistId ? PLAN_ASSIST_BUDGET_MS : PLAN_DIRECT_BUDGET_MS);
+  const deadline = tNow() + budgetMs;
   const hz = HAZARDS.find((h) => h.id === 'asteroid-field');
   const crossesAsteroids = (sim) => s.upgrades.Hull < 3 && sim.path.some(([x, y]) =>
     Math.hypot(x - hz.zone.x, y - hz.zone.y) < hz.zone.r);
@@ -296,18 +309,19 @@ export function planRoute(s, destId, opts = {}) {
     if (c && (!best || c.score < best.score || (c.score === best.score && c.sim.steps < best.sim.steps))) best = c;
   };
   if (opts.assistId) {
-    const a = planAssist(s, from, destId, opts.assistId, evaluate);
+    const a = planAssist(s, from, destId, opts.assistId, evaluate, deadline);
     if (a) consider(a);
   }
   for (let delay = 0; delay <= 90; delay += 30) {
     for (let angle = 0; angle < 360; angle += 15) {
+      if (tNow() > deadline) break;
       for (let mag = 4; mag <= 28; mag += 4) {
         consider(evaluate(delay, angle, mag));
       }
     }
   }
   if (best) {
-    for (let delay = Math.max(0, best.delay - 30); delay <= best.delay + 30; delay += 10) {
+    if (tNow() < deadline) for (let delay = Math.max(0, best.delay - 30); delay <= best.delay + 30; delay += 10) {
       for (let angle = best.angleDeg - 15; angle <= best.angleDeg + 15; angle += 5) {
         for (let mag = Math.max(2, best.mag - 4); mag <= best.mag + 4; mag += 1) {
           consider(evaluate(delay, ((angle % 360) + 360) % 360, mag));
@@ -318,12 +332,13 @@ export function planRoute(s, destId, opts = {}) {
   if (!best && opts.assistId) {
     // Widen once for the assist case: finer angle, longer delay window.
     for (let delay = 0; delay <= 180; delay += 15) {
+      if (tNow() > deadline) break;
       for (let angle = 0; angle < 360; angle += 10) {
         for (let mag = 4; mag <= 28; mag += 2) consider(evaluate(delay, angle, mag));
       }
     }
     if (best) {
-      for (let delay = Math.max(0, best.delay - 15); delay <= best.delay + 15; delay += 5) {
+      for (let delay = Math.max(0, best.delay - 15); tNow() < deadline && delay <= best.delay + 15; delay += 5) {
         for (let angle = best.angleDeg - 10; angle <= best.angleDeg + 10; angle += 2) {
           for (let mag = Math.max(2, best.mag - 2); mag <= best.mag + 2; mag += 1) {
             consider(evaluate(delay, ((angle % 360) + 360) % 360, mag));
