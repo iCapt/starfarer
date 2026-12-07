@@ -36,8 +36,14 @@ export function routeCardsFor(s, destIds, bestDestId = null) {
       const b = Math.max(planetById(s.at === 'base' ? 'halcyon' : s.at).orbit, pl.orbit);
       return r > a + 40 && r < b - 40 && p.id !== 'vanta';
     });
+    // Shared anytime budget for all assist searches of one destination:
+    // a route-card click stays ~1.5 s worst case instead of freezing minutes.
+    const tNow = (typeof performance !== 'undefined' && performance.now) ? () => performance.now() : () => Date.now();
+    const assistDeadline = tNow() + 650;
     for (const bp of between) {
-      const r = planRoute(s, destId, { assistId: bp.id });
+      const budget = assistDeadline - tNow();
+      if (budget < 150) break;
+      const r = planRoute(s, destId, { assistId: bp.id, budgetMs: budget });
       if (r && (!assist || r.fuel < assist.fuel)) assist = { ...r, assistPlanet: bp.id };
     }
     const pick = (route, isAssist) => {
