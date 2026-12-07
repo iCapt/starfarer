@@ -4,7 +4,7 @@
 
 import { GAME, ECONOMY, PLANETS, UPGRADES } from './config.js';
 import { createState, planRoute, startTravel, stepFlightWorld, doScan, doLand,
-  buyUpgrade, doRefuel, doWait, doBurnBiomass, doRepair, softlockGuard,
+  buyUpgrade, upgradeEntry, doRefuel, doWait, doBurnBiomass, doRepair, softlockGuard,
   planetById, planetIndex, simulate, departureState } from './world.js';
 import { stageShot, routeCardsFor, fitCam } from './shots.js';
 import { positionFromParams } from './random.js';
@@ -101,6 +101,7 @@ if (shotName) {
       stepFlightWorld(s, { thrust: thrustVector(input) });
       if (!s.flight) { // flight ended
         flightPreview = null;
+        if (s.status === 'playing') announce(`ARRIVED at ${planetById(s.at)?.name ?? s.at} — open the action bar to SCAN it.`);
         view = s.status === 'playing' ? 'map' : 'end';
         softlockGuard(s);
       }
@@ -151,6 +152,12 @@ if (shotName) {
           const y = 120 + i * 44;
           if (c.x >= 180 && c.x <= 588 && c.y >= y && c.y <= y + 36) {
             if (buyUpgrade(s, sys)) announce(`${sys} upgraded.`);
+            else {
+              const entry = upgradeEntry(sys, (s.upgrades[sys] ?? 0) + 1);
+              announce(entry
+                ? `Need ${Object.entries(entry.cost).map(([r, a]) => `${a} ${r} (have ${s.res[r] ?? 0})`).join(', ')}.`
+                : `${sys} already at max tier.`);
+            }
           }
         });
         continue;
@@ -219,7 +226,7 @@ if (shotName) {
     });
     // Hint line.
     ctx.fillStyle = '#9fc3ff'; ctx.font = '9px monospace'; ctx.textBaseline = 'top';
-    ctx.fillText(s.flight ? 'Flying — steer with ARROWS/WASD (costs fuel).' : 'Click a planet for routes. U = upgrades. ESC = close.',
+    ctx.fillText(s.flight ? 'Flying — steer with ARROWS/WASD (costs fuel).' : 'Click a planet for routes. Gold diamonds = signals. U = upgrades.',
       10, R.H - 70);
     R.drawLog(ctx, s);
     if (view === 'end') R.drawEndScreen(ctx, s);
